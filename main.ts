@@ -1,12 +1,21 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
+import { fast } from './bytes.js';
+
+function convert(input) {
+  return fast(input) ?? flattenObjects(input.toString('utf8'));
+}
+
+export function flatten(input) {
+  return convert(Buffer.from(input)).toString('utf8');
+}
 
 const special = /[",\r\n]/;
 function csv(value) {
   return special.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
 }
 
-export function flatten(input) {
+function flattenObjects(input) {
   const rows = JSON.parse(input);
   const columns = new Map();
   const root = { path: '', children: new Map() };
@@ -83,8 +92,8 @@ if (process.env.FLATTENER_LIBRARY !== '1') {
   const outputDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
   const file = readdirSync(inputDir).find(name => name.endsWith('.in'));
   if (file) {
-    writeFileSync(join(outputDir, basename(file, '.in') + '.out'), flatten(readFileSync(join(inputDir, file), 'utf8')));
+    writeFileSync(join(outputDir, basename(file, '.in') + '.out'), convert(readFileSync(join(inputDir, file))));
   } else {
-    process.stdout.write(flatten(readFileSync(0, 'utf8')));
+    process.stdout.write(convert(readFileSync(0)));
   }
 }
