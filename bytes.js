@@ -273,38 +273,68 @@ function kernel(std, foreign, heap) {
   return { scan: scan, emit: emit };
 }
 
+const MiB = 1024 * 1024;
+const INPUT_BASE = MiB;
+const CSV_BASE = 24 * MiB;
+const TRIE_BASE = 128 * 1024;
+const ROW_BASE = 512 * 1024;
+const NODE_BYTES = 16;
+const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT;
+
+function headerField(name) {
+  if (!/[",\r\n]/.test(name)) return name;
+  return '"' + name.replaceAll('"', '""') + '"';
+}
+
+// Use a view of the occupied trie only. The last word of each leaf becomes
+// its row-slot address, shared by all nodes with the same dotted name.
+function assignColumns(heap, bytes, stop) {
+  const nodes = new Int32Array(heap, TRIE_BASE, (stop - TRIE_BASE) / WORD_BYTES);
+  const count = nodes.length / 4;
+  const paths = new Array(count);
+  const slots = new Map();
+  for (let index = 0; index < count; ++index) {
+    const offset = index * 4;
+    const ancestor = nodes[offset];
+    const begin = nodes[offset + 1];
+    const limit = begin + nodes[offset + 2];
+    const segment = bytes.toString('utf8', begin, limit);
+    const parentIndex = (ancestor - TRIE_BASE) / NODE_BYTES;
+    const path = ancestor === 0 ? segment : paths[parentIndex] + '.' + segment;
+    paths[index] = path;
+    if (nodes[offset + 3] === 0) slots.set(path, 0);
+  }
+
+  const headers = Array.from(slots.keys()).sort();
+  for (let col = 0; col < headers.length; ++col) {
+    const name = headers[col];
+    slots.set(name, ROW_BASE + col * WORD_BYTES);
+    headers[col] = headerField(name);
+  }
+  for (let index = 0; index < count; ++index) {
+    const slotWord = index * 4 + 3;
+    if (nodes[slotWord] === 0) nodes[slotWord] = slots.get(paths[index]);
+  }
+  return headers;
+}
+
 export function fast(input) {
-  if (input.length > 4194304) return null;
+  if (input.length > 4 * MiB) return null;
   // Scratch costs at most two bytes per source byte (quote doubling).
   // A 12-byte log entry consumes at least six input bytes per field on
   // average, including separators. The row terminator costs four bytes.
   // Trie and final CSV sizes are checked separately on allocation.
-  const heap = new ArrayBuffer(33554432);
+  const heap = new ArrayBuffer(32 * MiB);
   const bytes = Buffer.from(heap);
-  const words = new Int32Array(heap);
-  bytes.set(input, 1048576);
+  bytes.set(input, INPUT_BASE);
   const machine = kernel(globalThis, {}, heap);
   const stop = machine.scan();
   if (!stop) return null;
-  const paths = [];
-  const cols = new Map();
-  for (let p = 131072; p < stop; p += 16) {
-    const i = p >> 2;
-    const parent = words[i];
-    const key = bytes.toString('utf8', words[i+1], words[i+1] + words[i+2]);
-    const name = parent ? paths[(parent-131072) >> 4] + '.' + key : key;
-    paths.push(name);
-    if (words[i+3] === 0) cols.set(name, 0);
-  }
-  // Merge literal dots and nested paths before sorting in UTF-16 order.
-  const names = [...cols.keys()].sort();
-  for (let i = 0; i < names.length; i++) cols.set(names[i], 524288 + 4*i);
-  for (let i = 0; i < paths.length; i++) {
-    if (words[32771 + 4*i] === 0) words[32771 + 4*i] = cols.get(paths[i]);
-  }
-  const header = names.map(s => /[",\r\n]/.test(s) ? '"' + s.replaceAll('"','""') + '"' : s).join(',') + '\n';
-  const start = 25165824;
-  if (Buffer.byteLength(header) >= heap.byteLength - start) return null;
-  const end = machine.emit(names.length, start + bytes.write(header, start));
-  return end ? bytes.subarray(start, end) : null;
+  const headers = assignColumns(heap, bytes, stop);
+  const line = headers.join(',') + '\n';
+  const capacity = heap.byteLength - CSV_BASE;
+  if (Buffer.byteLength(line) >= capacity) return null;
+  const firstRow = CSV_BASE + bytes.write(line, CSV_BASE);
+  const limit = machine.emit(headers.length, firstRow);
+  return limit === 0 ? null : bytes.subarray(CSV_BASE, limit);
 }
