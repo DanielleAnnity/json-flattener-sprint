@@ -8,40 +8,44 @@ function kernel(std, foreign, heap) {
   var mul = std.Math.imul;
   var pos = 1048576, scratch = 6291456, log = 14680064, next = 131072;
 
-  function hex4() {
-    var n = 0, c = 0, stop = 0;
-    stop = (pos + 4)|0;
-    while ((pos|0) < (stop|0)) {
-      c = b[pos]|0;
-      pos = (pos + 1)|0;
-      n = (n << 4) | ((c & 15) + ((c >> 6) * 9));
-    }
-    return n|0;
+  function hex4(i) {
+    i = i|0;
+    var a = 0, d = 0, e = 0, f = 0;
+    a = b[i]|0;
+    d = b[(i+1)|0]|0;
+    e = b[(i+2)|0]|0;
+    f = b[(i+3)|0]|0;
+    return (((a & 15) + (a >> 6)*9) << 12) |
+           (((d & 15) + (d >> 6)*9) << 8) |
+           (((e & 15) + (e >> 6)*9) << 4) |
+            ((f & 15) + (f >> 6)*9);
   }
 
   // Keys decode in place. Strings go into scratch with one byte reserved
   // for the opening CSV quote, so unquoted strings need no second copy.
   function string(out, field) {
     out = out|0; field = field|0;
-    var c = 0, quoted = 0, low = 0;
+    var c = 0, quoted = 0, low = 0, cursor = 0;
+    cursor = pos;
     while (1) {
-      c = b[pos]|0;
-      pos = (pos + 1)|0;
+      c = b[cursor]|0;
+      cursor = (cursor + 1)|0;
       if ((c|0) == 34) break;
       if (!c) return 0;
       if ((c|0) == 92) {
-        c = b[pos]|0;
-        pos = (pos + 1)|0;
+        c = b[cursor]|0;
+        cursor = (cursor + 1)|0;
         if ((c|0) == 117) {
-          c = hex4()|0;
+          c = hex4(cursor)|0;
+          cursor = (cursor+4)|0;
           if ((c|0) >= 128) {
             if ((c|0) < 2048) {
               b[out] = 192 | (c >> 6);
               out = (out + 1)|0;
             } else {
               if ((c & 64512) == 55296) {
-                pos = (pos + 2)|0;
-                low = hex4()|0;
+                low = hex4((cursor+2)|0)|0;
+                cursor = (cursor+6)|0;
                 c = (((c & 1023) << 10) + (low & 1023) + 65536)|0;
                 b[out] = 240 | (c >> 18);
                 out = (out + 1)|0;
@@ -73,6 +77,7 @@ function kernel(std, foreign, heap) {
       b[out] = c;
       out = (out + 1)|0;
     }
+    pos = cursor;
     if (!field) return out|0;
     return finish(out, quoted)|0;
   }
@@ -93,13 +98,14 @@ function kernel(std, foreign, heap) {
   // Array tokens already have JSON.stringify spelling. Strip only whitespace
   // outside strings and double every literal quote for the enclosing CSV.
   function array() {
-    var depth = 1, c = 0, out = 0, quoted = 0;
+    var depth = 1, c = 0, out = 0, quoted = 0, cursor = 0;
+    cursor = pos;
     out = (scratch + 1)|0;
     b[out] = 91;
     out = (out + 1)|0;
     while (depth) {
-      c = b[pos]|0;
-      pos = (pos + 1)|0;
+      c = b[cursor]|0;
+      cursor = (cursor + 1)|0;
       if ((c|0) <= 32) {
         if (!c) return 0;
         continue;
@@ -109,14 +115,14 @@ function kernel(std, foreign, heap) {
         b[out] = 34; b[(out+1)|0] = 34;
         out = (out + 2)|0;
         while (1) {
-          c = b[pos]|0;
-          pos = (pos + 1)|0;
+          c = b[cursor]|0;
+          cursor = (cursor + 1)|0;
           if (!c) return 0;
           if ((c|0) == 92) {
             b[out] = 92;
             out = (out + 1)|0;
-            c = b[pos]|0;
-            pos = (pos + 1)|0;
+            c = b[cursor]|0;
+            cursor = (cursor + 1)|0;
             if ((c|0) == 34) { b[out] = 34; out = (out + 1)|0; }
           } else if ((c|0) == 34) {
             b[out] = 34;
@@ -134,6 +140,7 @@ function kernel(std, foreign, heap) {
       b[out] = c;
       out = (out + 1)|0;
     }
+    pos = cursor;
     return finish(out, quoted)|0;
   }
 
@@ -141,14 +148,32 @@ function kernel(std, foreign, heap) {
   // every hash hit. Each record holds parent, key start, key length and rank.
   function child(parent) {
     parent = parent|0;
-    var start = 0, end = 0, h = 0, i = 0, p = 0, node = 0, len = 0, other = 0;
+    var start = 0, end = 0, h = 0, i = 0, p = 0, node = 0, len = 0, other = 0, c = 0;
     start = pos;
-    end = string(start, 0)|0;
-    if (!end) return 0;
-    len = (end - start)|0;
+    // Most keys have no escapes. Hash them while finding the closing quote.
+    // Decode only the suffix starting at the first escape.
     h = parent + 1 | 0;
-    for (i = start; (i|0) < (end|0); i = (i+1)|0)
-      h = mul(h ^ b[i], 16777619)|0;
+    i = start;
+    while (1) {
+      c = b[i]|0;
+      if ((c|0) == 34) {
+        end = i;
+        pos = (i+1)|0;
+        break;
+      }
+      if ((c|0) == 92) {
+        pos = i;
+        end = string(i, 0)|0;
+        if (!end) return 0;
+        for (; (i|0) < (end|0); i = (i+1)|0)
+          h = mul(h ^ b[i], 16777619)|0;
+        break;
+      }
+      if (!c) return 0;
+      h = mul(h ^ c, 16777619)|0;
+      i = (i+1)|0;
+    }
+    len = (end - start)|0;
     p = 65536 | (((h ^ (h >>> 16)) & 16383) << 2);
     while (1) {
       node = w[p>>2]|0;
@@ -180,10 +205,11 @@ function kernel(std, foreign, heap) {
   // Valid input alternates object keys and values, so a parent pointer is
   // enough to handle nesting. A zero record closes a row, including {}.
   function scan() {
-    var parent = 0, c = 0, node = 0, start = 0, end = 0;
+    var parent = 0, c = 0, node = 0, start = 0, end = 0, i = 0;
+    i = pos;
     while (1) {
-      c = b[pos]|0;
-      pos = (pos + 1)|0;
+      c = b[i]|0;
+      i = (i + 1)|0;
       if ((c|0) == 93) break;
       if (!c) return 0;
       if ((c|0) == 125) {
@@ -194,12 +220,14 @@ function kernel(std, foreign, heap) {
         }
       }
       if ((c|0) != 34) continue;
+      pos = i;
       node = child(parent)|0;
       if (!node) return 0;
+      i = pos;
       do {
-        c = b[pos]|0;
+        c = b[i]|0;
         if (!c) return 0;
-        pos = (pos + 1)|0;
+        i = (i + 1)|0;
       } while (((c|0) <= 32) | ((c|0) == 58));
       if ((c|0) == 123) {
         parent = node;
@@ -207,24 +235,28 @@ function kernel(std, foreign, heap) {
       }
       w[(node+12)>>2] = 0;
       if ((c|0) == 110) {
-        pos = (pos+3)|0;
+        i = (i+3)|0;
         continue;
       }
       if ((c|0) == 34) {
+        pos = i;
         start = string((scratch+1)|0, 1)|0;
+        i = pos;
         end = scratch;
       } else if ((c|0) == 91) {
+        pos = i;
         start = array()|0;
+        i = pos;
         end = scratch;
       } else {
         // Numbers and booleans use their original spelling.
-        start = (pos-1)|0;
+        start = (i-1)|0;
         while (1) {
-          c = b[pos]|0;
+          c = b[i]|0;
           if (((c|0) <= 32) | ((c|0) == 44) | ((c|0) == 125)) break;
-          pos = (pos+1)|0;
+          i = (i+1)|0;
         }
-        end = pos;
+        end = i;
       }
       if (!start) return 0;
       w[log>>2] = node;
@@ -250,7 +282,8 @@ function kernel(std, foreign, heap) {
       }
       if (((out + width)|0) >= 33554432) return 0;
       if (!width) { b[out] = 10; out = (out+1)|0; continue; }
-      for (p = 524288; (p|0) < (last|0); p = (p+4)|0) {
+      p = 524288;
+      while ((p|0) < (last|0)) {
         cell = w[p>>2]|0;
         if (cell) {
           w[p>>2] = 0;
@@ -262,9 +295,19 @@ function kernel(std, foreign, heap) {
             out = (out+1)|0;
             src = (src+1)|0;
           }
+        } else if (((out & 3) == 0) & (((p+16)|0) <= (last|0))) {
+          // The current slot is empty. If the next three are also empty,
+          // emit four separators at once at this aligned destination.
+          if (!(w[(p+4)>>2] | w[(p+8)>>2] | w[(p+12)>>2])) {
+            w[out>>2] = 0x2c2c2c2c;
+            out = (out+4)|0;
+            p = (p+16)|0;
+            continue;
+          }
         }
         b[out] = 44;
         out = (out+1)|0;
+        p = (p+4)|0;
       }
       b[(out-1)|0] = 10;
     }
@@ -318,15 +361,11 @@ function assignColumns(heap, bytes, stop) {
   return headers;
 }
 
-export function fast(input) {
-  if (input.length > 4 * MiB) return null;
+function transform(heap, bytes) {
   // Scratch costs at most two bytes per source byte (quote doubling).
   // A 12-byte log entry consumes at least six input bytes per field on
   // average, including separators. The row terminator costs four bytes.
   // Trie and final CSV sizes are checked separately on allocation.
-  const heap = new ArrayBuffer(32 * MiB);
-  const bytes = Buffer.from(heap);
-  bytes.set(input, INPUT_BASE);
   const machine = kernel(globalThis, {}, heap);
   const stop = machine.scan();
   if (!stop) return null;
@@ -338,3 +377,57 @@ export function fast(input) {
   const limit = machine.emit(headers.length, firstRow);
   return limit === 0 ? null : bytes.subarray(CSV_BASE, limit);
 }
+
+const MAX_INPUT = 4 * MiB;
+const HEAP_SIZE = 32 * MiB;
+
+function fast(input) {
+  if (input.length > MAX_INPUT) return null;
+  const heap = new ArrayBuffer(HEAP_SIZE);
+  const bytes = Buffer.from(heap);
+  bytes.set(input, INPUT_BASE);
+  return transform(heap, bytes);
+}
+
+exports.fast = fast;
+exports.flatten = function flatten(input) {
+  const data = fast(Buffer.from(input));
+  return data === null ? require('./objects.js')(input.toString()) : data.toString('utf8');
+};
+
+// The grader supplies one regular file. Read directly into the scanner's
+// input region. A short read need not be EOF, so continue until read returns 0.
+function convertFile(fs, path) {
+  const heap = new ArrayBuffer(HEAP_SIZE);
+  const bytes = Buffer.from(heap);
+  const fd = fs.openSync(path, 'r');
+  let length = 0;
+  try {
+    while (length <= MAX_INPUT) {
+      const n = fs.readSync(fd, bytes, INPUT_BASE + length, MAX_INPUT + 1 - length, null);
+      if (n === 0) break;
+      length += n;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (length <= MAX_INPUT) {
+    const result = transform(heap, bytes);
+    if (result !== null) return result;
+  }
+  // Key decoding overwrites part of the input. Reopen the original on overflow.
+  return require('./objects.js')(fs.readFileSync(path, 'utf8'));
+}
+
+exports.run = function run() {
+  const fs = require('node:fs');
+  const input = process.env.MAKEFUN_INPUT_DIR || '/input';
+  const output = process.env.MAKEFUN_OUTPUT_DIR || '/output';
+  const file = fs.readdirSync(input).find(name => name.endsWith('.in'));
+  if (file === undefined) {
+    process.stdout.write(exports.flatten(fs.readFileSync(0)));
+    return;
+  }
+  const csv = convertFile(fs, input + '/' + file);
+  fs.writeFileSync(output + '/' + file.slice(0, -3) + '.out', csv);
+};

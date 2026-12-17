@@ -11,6 +11,11 @@ sorted in UTF-16 order before the scanner writes each row in column order. Nulls
 columns but leave their cells empty. The object-based implementation handles input that
 outgrows the scanner's trie or output buffer.
 
+Each run starts in a fresh process. A small CommonJS entry loads the scanner
+and reads the file straight into its byte buffer. Keys without escapes are
+hashed during the first scan. The CSV writer handles four adjacent empty
+fields in a single aligned store. The fallback is loaded only on overflow.
+
 This targets the competition's valid JSON format. The scanner copies numbers as written
 and removes inter-token whitespace inside arrays. It relies on the contest guarantee
 that these tokens already have JSON.stringify spelling. General JSON can use alternate
